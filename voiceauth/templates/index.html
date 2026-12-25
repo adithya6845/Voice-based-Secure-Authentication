@@ -1,0 +1,98 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Voice-based Secure Authentication</title>
+<link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+</head>
+<body>
+<main class="card">
+  <h1>Voice-based Secure Authentication</h1>
+  <p class="muted">Speak the phrase <strong>"my voice is my password"</strong> when you record.</p>
+
+  <label for="username">Username</label>
+  <input id="username" autocomplete="username" placeholder="e.g. adithya">
+
+  <div class="actions">
+    <button id="enrol">Enrol voice</button>
+    <button id="verify" class="secondary">Log in with voice</button>
+  </div>
+
+  <div id="status" class="status" role="status">Idle</div>
+  <div class="meter"><div id="bar"></div></div>
+</main>
+<script>
+const MIN_SAMPLES = {{ min_samples }};
+const $ = (id) => document.getElementById(id);
+let recording = false, chunks = [], recorder = null;
+
+function setStatus(text, kind = "") {
+  $("status").textContent = text;
+  $("status").className = "status " + kind;
+}
+
+async function toggleRecord(button) {
+  if (!recording) {
+    const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    recorder = new MediaRecorder(stream);
+    chunks = [];
+    recorder.ondataavailable = (e) => chunks.push(e.data);
+    recorder.onstop = () => stream.getTracks().forEach((t) => t.stop());
+    recorder.start();
+    recording = true;
+    button.textContent = "Stop";
+    button.classList.add("recording");
+    setTimeout(() => recording && stopRecord(), 4000);
+    return;
+  }
+  stopRecord();
+}
+
+function stopRecord() {
+  return new Promise((resolve) => {
+    recorder.onstop = () => { recorder.stream.getTracks().forEach((t) => t.stop()); resolve(); };
+    recorder.stop();
+    recording = false;
+  });
+}
+
+function upload(url) {
+  const form = new FormData();
+  form.append("username", $("username").value.trim());
+  form.append("audio", new Blob(chunks, { type: recorder.mimeType }), "clip.webm");
+  return fetch(url, { method: "POST", body: form }).then((r) => r.json().then((d) => ({ ok: r.ok, data: d })));
+}
+
+$("enrol").onclick = async (e) => {
+  const name = $("username").value.trim();
+  if (!name) return setStatus("Enter a username first", "error");
+  await toggleRecord(e.target);
+  setStatus("Recording… speak the phrase");
+  setTimeout(async () => {
+    if (!chunks.length) return;
+    const { ok, data } = await upload("/api/enrol");
+    e.target.textContent = "Enrol voice";
+    e.target.classList.remove("recording");
+    if (!ok) return setStatus(data.error, "error");
+    $("bar").style.width = Math.round((100 * data.recorded) / data.needed) + "%";
+    setStatus(data.done ? "Enrolment complete — try logging in" : `Recorded ${data.recorded}/${data.needed} — click again`, "ok");
+  }, 50);
+};
+
+$("verify").onclick = async (e) => {
+  const name = $("username").value.trim();
+  if (!name) return setStatus("Enter a username first", "error");
+  await toggleRecord(e.target);
+  setStatus("Recording… speak the phrase");
+  setTimeout(async () => {
+    const { ok, data } = await upload("/api/verify");
+    e.target.textContent = "Log in with voice";
+    e.target.classList.remove("recording");
+    if (data.error) return setStatus(data.error, "error");
+    setStatus(ok ? `Welcome back! Similarity ${data.score}` : `Access denied (score ${data.score})`, ok ? "ok" : "error");
+  }, 50);
+};
+</script>
+</body>
+</html>
